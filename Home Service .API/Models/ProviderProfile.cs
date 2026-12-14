@@ -21,7 +21,13 @@ public partial class ProviderProfile
 
     public DateTime CreatedAt { get; set; }
 
+    public string? Headline { get; set; }
+
+    public bool IsAvailable { get; set; }
+
     public virtual ICollection<Booking> Bookings { get; set; } = new List<Booking>();
+
+    public virtual ICollection<Favorite> Favorites { get; set; } = new List<Favorite>();
 
     public virtual ICollection<ProviderAvailability> ProviderAvailabilities { get; set; } = new List<ProviderAvailability>();
 

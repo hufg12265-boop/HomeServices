@@ -1,5 +1,7 @@
+using System.Security.Claims;
 using HomeServices.Api.Data;
 using HomeServices.Api.Models;
+using HomeServices.Api.Services;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
@@ -7,11 +9,18 @@ using Microsoft.EntityFrameworkCore;
 namespace HomeServices.Api.Controllers;
 
 // Public catalog: customers search and view approved providers.
+// If a customer token is sent, every provider also carries "isFavorite".
 [ApiController]
 [Route("api/providers")]
 [AllowAnonymous]
-public class CatalogController(AppDbContext db) : ControllerBase
+public class CatalogController(AppDbContext db, ProviderCardService cards) : ControllerBase
 {
+    private int? ViewerId()
+    {
+        var value = User.FindFirst(ClaimTypes.NameIdentifier)?.Value;
+        return int.TryParse(value, out var id) ? id : (int?)null;
+    }
+
     [HttpGet]
     public async Task<IActionResult> Search(
         [FromQuery] int? categoryId,
@@ -42,17 +51,18 @@ public class CatalogController(AppDbContext db) : ControllerBase
             services = services.Where(s => s.CategoryId == categoryId.Value);
         services = services.Where(s => priceFilter.Any(p => p.ProviderServiceId == s.Id));
 
-        // Only approved and active providers who have at least one such service
+        // Approved, active providers who are "available for new requests"
         var query = from p in db.ProviderProfiles.AsNoTracking()
                     join u in db.Users.AsNoTracking() on p.UserId equals u.Id
                     where p.VerificationStatus == "Approved"
                           && u.IsActive == true
+                          && p.IsAvailable == true
                           && services.Any(s => s.ProviderId == p.UserId)
                     select new
                     {
                         p.UserId,
                         u.FullName,
-                        p.Bio,
+                        p.Headline,
                         p.ExperienceYears,
                         p.AverageRating,
                         p.RatingsCount
@@ -64,7 +74,8 @@ public class CatalogController(AppDbContext db) : ControllerBase
         if (!string.IsNullOrWhiteSpace(q))
         {
             var term = q.Trim();
-            query = query.Where(x => x.FullName.Contains(term));
+            query = query.Where(x => x.FullName.Contains(term)
+                                     || (x.Headline != null && x.Headline.Contains(term)));
         }
 
         query = (sort ?? "").ToLowerInvariant() switch
@@ -77,69 +88,26 @@ public class CatalogController(AppDbContext db) : ControllerBase
         };
 
         var total = await query.CountAsync();
-        var items = await query.Skip((page - 1) * pageSize).Take(pageSize).ToListAsync();
+        var ids = await query.Skip((page - 1) * pageSize).Take(pageSize)
+            .Select(x => x.UserId)
+            .ToListAsync();
 
-        // Load services and prices of the providers in this page
-        var providerIds = items.Select(x => x.UserId).ToList();
-        var pageServices = await services.Where(s => providerIds.Contains(s.ProviderId)).ToListAsync();
-        var serviceIds = pageServices.Select(s => s.Id).ToList();
-        var pagePrices = await priceFilter.Where(p => serviceIds.Contains(p.ProviderServiceId)).ToListAsync();
-        var categories = await db.ServiceCategories.AsNoTracking().ToDictionaryAsync(c => c.Id, c => c.Name);
-
-        var result = items.Select(x =>
-        {
-            var svc = pageServices.Where(s => s.ProviderId == x.UserId).ToList();
-            var svcIds = svc.Select(s => s.Id).ToHashSet();
-            var pr = pagePrices.Where(p => svcIds.Contains(p.ProviderServiceId)).ToList();
-
-            return new
-            {
-                x.UserId,
-                x.FullName,
-                x.Bio,
-                x.ExperienceYears,
-                x.AverageRating,
-                x.RatingsCount,
-                MinPrice = pr.Count > 0 ? pr.Min(p => p.Price) : (decimal?)null,
-                Services = svc.Select(s => new
-                {
-                    s.Id,
-                    s.Title,
-                    CategoryName = categories.GetValueOrDefault(s.CategoryId),
-                    Prices = pagePrices.Where(p => p.ProviderServiceId == s.Id)
-                                       .Select(p => new { p.BookingType, p.Price })
-                })
-            };
-        });
-
-        return Ok(new { total, page, pageSize, items = result });
+        var items = await cards.BuildAsync(ids, ViewerId(), services, priceFilter);
+        return Ok(new { total, page, pageSize, items });
     }
 
     [HttpGet("{id:int}")]
     public async Task<IActionResult> GetProvider(int id)
     {
-        var provider = await (from p in db.ProviderProfiles.AsNoTracking()
-                              join u in db.Users.AsNoTracking() on p.UserId equals u.Id
-                              where p.UserId == id && p.VerificationStatus == "Approved" && u.IsActive == true
-                              select new
-                              {
-                                  p.UserId,
-                                  u.FullName,
-                                  p.Bio,
-                                  p.ExperienceYears,
-                                  p.AverageRating,
-                                  p.RatingsCount
-                              }).FirstOrDefaultAsync();
-        if (provider is null) return NotFound();
+        var visible = await (from p in db.ProviderProfiles
+                             join u in db.Users on p.UserId equals u.Id
+                             where p.UserId == id && p.VerificationStatus == "Approved" && u.IsActive == true
+                             select p.UserId).AnyAsync();
+        if (!visible) return NotFound();
 
-        var services = await db.ProviderServices.AsNoTracking()
-            .Where(s => s.ProviderId == id && s.IsActive == true)
-            .ToListAsync();
-        var serviceIds = services.Select(s => s.Id).ToList();
-        var prices = await db.ServicePrices.AsNoTracking()
-            .Where(p => serviceIds.Contains(p.ProviderServiceId))
-            .ToListAsync();
-        var categories = await db.ServiceCategories.AsNoTracking().ToDictionaryAsync(c => c.Id, c => c.Name);
+        var services = db.ProviderServices.AsNoTracking().Where(s => s.IsActive == true);
+        var prices = db.ServicePrices.AsNoTracking().AsQueryable();
+        var list = await cards.BuildAsync(new List<int> { id }, ViewerId(), services, prices);
 
         var availability = await db.Set<ProviderAvailability>().AsNoTracking()
             .Where(a => a.ProviderId == id)
@@ -155,28 +123,14 @@ public class CatalogController(AppDbContext db) : ControllerBase
 
         return Ok(new
         {
-            provider.UserId,
-            provider.FullName,
-            provider.Bio,
-            provider.ExperienceYears,
-            provider.AverageRating,
-            provider.RatingsCount,
-            Services = services.Select(s => new
-            {
-                s.Id,
-                s.Title,
-                s.Description,
-                CategoryName = categories.GetValueOrDefault(s.CategoryId),
-                Prices = prices.Where(p => p.ProviderServiceId == s.Id)
-                               .Select(p => new { p.BookingType, p.Price })
-            }),
-            Availability = availability.Select(a => new
+            provider = list.FirstOrDefault(),
+            availability = availability.Select(a => new
             {
                 a.DayOfWeek,
                 StartTime = a.StartTime.ToString("HH:mm"),
                 EndTime = a.EndTime.ToString("HH:mm")
             }),
-            Reviews = reviews
+            reviews
         });
     }
 }

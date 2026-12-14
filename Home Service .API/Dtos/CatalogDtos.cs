@@ -11,6 +11,7 @@ public class CategoryDto
 
 public class UpdateProviderProfileDto
 {
+    [StringLength(150)] public string? Headline { get; set; }        // e.g. "Private Family Driver"
     [StringLength(1000)] public string? Bio { get; set; }
     [Range(0, 60)] public int ExperienceYears { get; set; }
 }
@@ -29,4 +30,9 @@ public class RejectProviderDto
 public class UserStatusDto
 {
     public bool IsActive { get; set; }
+}
+
+public class AvailabilityStatusDto
+{
+    public bool IsAvailable { get; set; }                            // "Available for new requests"
 }

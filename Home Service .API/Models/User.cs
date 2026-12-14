@@ -21,6 +21,14 @@ public partial class User
 
     public DateTime CreatedAt { get; set; }
 
+    public DateOnly? DateOfBirth { get; set; }
+
+    public string? Address { get; set; }
+
+    public string Language { get; set; } = null!;
+
+    public bool NotificationsEnabled { get; set; }
+
     public virtual ICollection<BookingStatusHistory> BookingStatusHistories { get; set; } = new List<BookingStatusHistory>();
 
     public virtual ICollection<Booking> Bookings { get; set; } = new List<Booking>();
@@ -31,9 +39,13 @@ public partial class User
 
     public virtual CustomerProfile? CustomerProfile { get; set; }
 
+    public virtual ICollection<Favorite> Favorites { get; set; } = new List<Favorite>();
+
     public virtual ICollection<Notification> Notifications { get; set; } = new List<Notification>();
 
     public virtual ProviderProfile? ProviderProfile { get; set; }
 
     public virtual ICollection<Review> Reviews { get; set; } = new List<Review>();
+
+    public virtual ICollection<UserDocument> UserDocuments { get; set; } = new List<UserDocument>();
 }

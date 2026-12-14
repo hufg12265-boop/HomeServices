@@ -8,7 +8,7 @@ using Microsoft.EntityFrameworkCore;
 
 namespace HomeServices.Api.Controllers;
 
-// The logged-in provider manages his own profile and verification documents.
+// The logged-in provider manages his own profile.
 [ApiController]
 [Route("api/providers/me")]
 [Authorize(Roles = "Provider")]
@@ -26,18 +26,27 @@ public class ProvidersController(AppDbContext db) : ControllerBase
             .Where(d => d.ProviderId == uid)
             .Select(d => new { d.Id, d.DocumentType, d.FileUrl, d.UploadedAt })
             .ToListAsync();
+        var identity = await db.Set<UserDocument>().AsNoTracking()
+            .Where(d => d.UserId == uid)
+            .Select(d => d.DocumentType)
+            .ToListAsync();
 
         return Ok(new
         {
             user.FullName,
             user.Email,
             user.PhoneNumber,
+            user.Address,
+            profile.Headline,
             profile.Bio,
             profile.ExperienceYears,
+            profile.IsAvailable,
             profile.VerificationStatus,
             profile.RejectionReason,
             profile.AverageRating,
             profile.RatingsCount,
+            NationalIdUploaded = identity.Contains("NationalId"),
+            CriminalRecordUploaded = identity.Contains("CriminalRecord"),
             Documents = docs
         });
     }
@@ -49,12 +58,15 @@ public class ProvidersController(AppDbContext db) : ControllerBase
         var profile = await db.ProviderProfiles.FirstOrDefaultAsync(p => p.UserId == uid);
         if (profile is null) return NotFound();
 
+        profile.Headline = dto.Headline?.Trim();
         profile.Bio = dto.Bio;
         profile.ExperienceYears = (byte)dto.ExperienceYears;
         await db.SaveChangesAsync();
         return Ok(new { message = "Profile updated." });
     }
 
+    // Older link-based documents (kept for compatibility).
+    // The app uses POST /api/users/me/documents/{type} to upload the ID photos.
     [HttpPost("documents")]
     public async Task<IActionResult> AddDocument(AddDocumentDto dto)
     {
@@ -70,7 +82,6 @@ public class ProvidersController(AppDbContext db) : ControllerBase
         };
         db.ProviderDocuments.Add(doc);
 
-        // A rejected provider who uploads new documents goes back to review.
         if (profile.VerificationStatus == "Rejected")
         {
             profile.VerificationStatus = "Pending";

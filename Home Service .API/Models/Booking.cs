@@ -33,6 +33,8 @@ public partial class Booking
 
     public DateTime? UpdatedAt { get; set; }
 
+    public int Quantity { get; set; }
+
     public virtual ICollection<BookingStatusHistory> BookingStatusHistories { get; set; } = new List<BookingStatusHistory>();
 
     public virtual ICollection<Complaint> Complaints { get; set; } = new List<Complaint>();

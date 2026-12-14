@@ -20,6 +20,8 @@ public partial class AppDbContext : DbContext
 
     public virtual DbSet<CustomerProfile> CustomerProfiles { get; set; }
 
+    public virtual DbSet<Favorite> Favorites { get; set; }
+
     public virtual DbSet<Notification> Notifications { get; set; }
 
     public virtual DbSet<Payment> Payments { get; set; }
@@ -40,6 +42,8 @@ public partial class AppDbContext : DbContext
 
     public virtual DbSet<User> Users { get; set; }
 
+    public virtual DbSet<UserDocument> UserDocuments { get; set; }
+
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
         modelBuilder.Entity<Booking>(entity =>
@@ -57,6 +61,7 @@ public partial class AppDbContext : DbContext
             entity.Property(e => e.CancellationReason).HasMaxLength(500);
             entity.Property(e => e.CreatedAt).HasDefaultValueSql("(sysutcdatetime())");
             entity.Property(e => e.Notes).HasMaxLength(500);
+            entity.Property(e => e.Quantity).HasDefaultValue(1, "DF_Bookings_Quantity");
             entity.Property(e => e.Status)
                 .HasMaxLength(20)
                 .HasDefaultValue("Pending");
@@ -137,6 +142,22 @@ public partial class AppDbContext : DbContext
                 .HasConstraintName("FK_CustomerProfiles_Users");
         });
 
+        modelBuilder.Entity<Favorite>(entity =>
+        {
+            entity.HasKey(e => new { e.CustomerId, e.ProviderId });
+
+            entity.Property(e => e.CreatedAt).HasDefaultValueSql("(sysutcdatetime())");
+
+            entity.HasOne(d => d.Customer).WithMany(p => p.Favorites)
+                .HasForeignKey(d => d.CustomerId)
+                .HasConstraintName("FK_Favorites_Customer");
+
+            entity.HasOne(d => d.Provider).WithMany(p => p.Favorites)
+                .HasForeignKey(d => d.ProviderId)
+                .OnDelete(DeleteBehavior.ClientSetNull)
+                .HasConstraintName("FK_Favorites_Provider");
+        });
+
         modelBuilder.Entity<Notification>(entity =>
         {
             entity.HasKey(e => e.Id).HasName("PK__Notifica__3214EC074E175E04");
@@ -203,6 +224,8 @@ public partial class AppDbContext : DbContext
             entity.Property(e => e.AverageRating).HasColumnType("decimal(3, 2)");
             entity.Property(e => e.Bio).HasMaxLength(1000);
             entity.Property(e => e.CreatedAt).HasDefaultValueSql("(sysutcdatetime())");
+            entity.Property(e => e.Headline).HasMaxLength(150);
+            entity.Property(e => e.IsAvailable).HasDefaultValue(true, "DF_ProviderProfiles_IsAvailable");
             entity.Property(e => e.RejectionReason).HasMaxLength(500);
             entity.Property(e => e.VerificationStatus)
                 .HasMaxLength(20)
@@ -289,13 +312,35 @@ public partial class AppDbContext : DbContext
 
             entity.HasIndex(e => e.Email, "UQ_Users_Email").IsUnique();
 
+            entity.Property(e => e.Address).HasMaxLength(300);
             entity.Property(e => e.CreatedAt).HasDefaultValueSql("(sysutcdatetime())");
             entity.Property(e => e.Email).HasMaxLength(256);
             entity.Property(e => e.FullName).HasMaxLength(150);
             entity.Property(e => e.IsActive).HasDefaultValue(true);
+            entity.Property(e => e.Language)
+                .HasMaxLength(5)
+                .HasDefaultValue("en", "DF_Users_Language");
+            entity.Property(e => e.NotificationsEnabled).HasDefaultValue(true, "DF_Users_NotificationsEnabled");
             entity.Property(e => e.PasswordHash).HasMaxLength(512);
             entity.Property(e => e.PhoneNumber).HasMaxLength(20);
             entity.Property(e => e.Role).HasMaxLength(20);
+        });
+
+        modelBuilder.Entity<UserDocument>(entity =>
+        {
+            entity.HasKey(e => e.Id).HasName("PK__UserDocu__3214EC07A2C1571C");
+
+            entity.HasIndex(e => new { e.UserId, e.DocumentType }, "UQ_UserDocuments").IsUnique();
+
+            entity.Property(e => e.ContentType).HasMaxLength(100);
+            entity.Property(e => e.DocumentType).HasMaxLength(20);
+            entity.Property(e => e.FileName).HasMaxLength(260);
+            entity.Property(e => e.StoredPath).HasMaxLength(500);
+            entity.Property(e => e.UploadedAt).HasDefaultValueSql("(sysutcdatetime())");
+
+            entity.HasOne(d => d.User).WithMany(p => p.UserDocuments)
+                .HasForeignKey(d => d.UserId)
+                .HasConstraintName("FK_UserDocuments_Users");
         });
 
         OnModelCreatingPartial(modelBuilder);

@@ -19,7 +19,33 @@ public class BookingsController(AppDbContext db) : ControllerBase
     private enum Actor { Customer, Provider, Either }
 
     // ---------------------------------------------------------------
-    // Create a booking (Customer)
+    // Price quote: "Price per unit / Quantity / Estimated total" in the app
+    // ---------------------------------------------------------------
+    [HttpGet("quote")]
+    [AllowAnonymous]
+    public async Task<IActionResult> GetQuote(
+        [FromQuery] int providerServiceId,
+        [FromQuery] string bookingType,
+        [FromQuery] int quantity = 1)
+    {
+        var unit = await (from p in db.ServicePrices
+                          join s in db.ProviderServices on p.ProviderServiceId equals s.Id
+                          where p.ProviderServiceId == providerServiceId
+                                && p.BookingType == bookingType
+                                && s.IsActive == true
+                          select (decimal?)p.Price).FirstOrDefaultAsync();
+        if (unit is null)
+            return NotFound(new { message = "No price found for this service and booking type." });
+
+        var (quote, error) = PriceCalculator.Calculate(bookingType, DateTime.UtcNow, quantity, unit.Value);
+        if (error is not null)
+            return BadRequest(new { message = error });
+
+        return Ok(new { unitPrice = quote!.UnitPrice, quantity = quote.Quantity, total = quote.Total });
+    }
+
+    // ---------------------------------------------------------------
+    // Create a booking (Customer): date + time + quantity, the end time is calculated
     // ---------------------------------------------------------------
     [HttpPost]
     [Authorize(Roles = "Customer")]
@@ -27,10 +53,7 @@ public class BookingsController(AppDbContext db) : ControllerBase
     {
         var uid = User.GetUserId();
         var start = dto.StartDateTime;
-        var end = dto.EndDateTime;
 
-        if (end <= start)
-            return BadRequest(new { message = "End date/time must be after start." });
         if (start < DateTime.UtcNow.AddDays(-1))
             return BadRequest(new { message = "Start date cannot be in the past." });
 
@@ -41,31 +64,31 @@ public class BookingsController(AppDbContext db) : ControllerBase
 
         var providerId = service.ProviderId;
 
-        // Only approved and active providers can be booked
-        var providerOk = await (from p in db.ProviderProfiles
-                                join u in db.Users on p.UserId equals u.Id
-                                where p.UserId == providerId
-                                      && p.VerificationStatus == "Approved"
-                                      && u.IsActive == true
-                                select p.UserId).AnyAsync();
-        if (!providerOk)
+        var provider = await (from p in db.ProviderProfiles
+                              join u in db.Users on p.UserId equals u.Id
+                              where p.UserId == providerId
+                              select new { p.VerificationStatus, p.IsAvailable, UserActive = u.IsActive })
+                             .FirstOrDefaultAsync();
+        if (provider is null || provider.VerificationStatus != "Approved" || provider.UserActive != true)
             return BadRequest(new { message = "This provider is not available for booking." });
+        if (provider.IsAvailable != true)
+            return Conflict(new { message = "This provider is not accepting new requests right now." });
 
-        // Price depends on the service and the booking type
         var unit = await db.ServicePrices.AsNoTracking()
             .FirstOrDefaultAsync(p => p.ProviderServiceId == service.Id && p.BookingType == dto.BookingType);
         if (unit is null)
             return BadRequest(new { message = $"This service has no price for BookingType '{dto.BookingType}'." });
 
-        var (total, error) = PriceCalculator.Calculate(dto.BookingType, start, end, unit.Price);
+        var (quote, error) = PriceCalculator.Calculate(dto.BookingType, start, dto.Quantity, unit.Price);
         if (error is not null)
             return BadRequest(new { message = error });
+        var end = quote!.End;
 
         // Short bookings must be inside the provider's working hours
         if (SameDayTypes.Contains(dto.BookingType))
         {
             if (start.Date != end.Date)
-                return BadRequest(new { message = "This booking type must start and end on the same day." });
+                return BadRequest(new { message = "This booking must start and end on the same day. Choose an earlier time or a smaller quantity." });
 
             var day = (byte)start.DayOfWeek;
             var startTime = TimeOnly.FromDateTime(start);
@@ -97,11 +120,12 @@ public class BookingsController(AppDbContext db) : ControllerBase
             ProviderId = providerId,
             ProviderServiceId = service.Id,
             BookingType = dto.BookingType,
+            Quantity = dto.Quantity,
             StartDateTime = start,
             EndDateTime = end,
             Address = dto.Address.Trim(),
             Notes = dto.Notes,
-            TotalPrice = total!.Value,
+            TotalPrice = quote.Total,
             Status = BookingStatuses.Pending
         };
         db.Bookings.Add(booking);
@@ -118,17 +142,36 @@ public class BookingsController(AppDbContext db) : ControllerBase
         {
             UserId = providerId,
             Title = "New booking request",
-            Message = $"You have a new booking request #{booking.Id}.",
+            Message = $"You have a new booking request {BookingCodes.From(booking.Id)}.",
             Type = "BookingCreated"
         });
         await db.SaveChangesAsync();
         await tx.CommitAsync();
 
-        return Ok(new { booking.Id, booking.Status, booking.TotalPrice });
+        var categoryName = await db.ServiceCategories
+            .Where(c => c.Id == service.CategoryId)
+            .Select(c => c.Name)
+            .FirstOrDefaultAsync();
+
+        // Everything the "Booking Confirmed" dialog needs
+        return Ok(new
+        {
+            booking.Id,
+            BookingCode = BookingCodes.From(booking.Id),
+            booking.Status,
+            ServiceTitle = service.Title,
+            CategoryName = categoryName,
+            booking.BookingType,
+            booking.Quantity,
+            UnitPrice = quote.UnitPrice,
+            booking.StartDateTime,
+            booking.EndDateTime,
+            booking.TotalPrice
+        });
     }
 
     // ---------------------------------------------------------------
-    // List my bookings (customer: his bookings, provider: his requests, admin: all)
+    // My bookings (customer: his bookings, provider: his requests, admin: all)
     // ---------------------------------------------------------------
     [HttpGet]
     public async Task<IActionResult> List(
@@ -159,9 +202,16 @@ public class BookingsController(AppDbContext db) : ControllerBase
         var users = await db.Users.AsNoTracking()
             .Where(u => userIds.Contains(u.Id))
             .ToDictionaryAsync(u => u.Id, u => u.FullName);
-        var titles = await db.ProviderServices.AsNoTracking()
+        var services = await db.ProviderServices.AsNoTracking()
             .Where(s => serviceIds.Contains(s.Id))
-            .ToDictionaryAsync(s => s.Id, s => s.Title);
+            .ToDictionaryAsync(s => s.Id, s => new { s.Title, s.CategoryId });
+        var categories = await db.ServiceCategories.AsNoTracking().ToDictionaryAsync(c => c.Id, c => c.Name);
+
+        string? CategoryName(int serviceId)
+        {
+            var s = services.GetValueOrDefault(serviceId);
+            return s is null ? null : categories.GetValueOrDefault(s.CategoryId);
+        }
 
         return Ok(new
         {
@@ -171,15 +221,19 @@ public class BookingsController(AppDbContext db) : ControllerBase
             items = items.Select(b => new
             {
                 b.Id,
+                BookingCode = BookingCodes.From(b.Id),
                 b.Status,
                 b.BookingType,
+                b.Quantity,
                 b.StartDateTime,
                 b.EndDateTime,
                 b.TotalPrice,
                 b.Address,
+                b.Notes,
+                CategoryName = CategoryName(b.ProviderServiceId),
+                ServiceTitle = services.GetValueOrDefault(b.ProviderServiceId)?.Title,
                 CustomerName = users.GetValueOrDefault(b.CustomerId),
-                ProviderName = users.GetValueOrDefault(b.ProviderId),
-                ServiceTitle = titles.GetValueOrDefault(b.ProviderServiceId)
+                ProviderName = users.GetValueOrDefault(b.ProviderId)
             })
         });
     }
@@ -198,7 +252,10 @@ public class BookingsController(AppDbContext db) : ControllerBase
 
         var customerName = await db.Users.Where(u => u.Id == b.CustomerId).Select(u => u.FullName).FirstOrDefaultAsync();
         var providerName = await db.Users.Where(u => u.Id == b.ProviderId).Select(u => u.FullName).FirstOrDefaultAsync();
-        var serviceTitle = await db.ProviderServices.Where(s => s.Id == b.ProviderServiceId).Select(s => s.Title).FirstOrDefaultAsync();
+        var service = await db.ProviderServices.AsNoTracking().FirstOrDefaultAsync(s => s.Id == b.ProviderServiceId);
+        var categoryName = service is null
+            ? null
+            : await db.ServiceCategories.Where(c => c.Id == service.CategoryId).Select(c => c.Name).FirstOrDefaultAsync();
 
         var history = await db.Set<BookingStatusHistory>().AsNoTracking()
             .Where(h => h.BookingId == id)
@@ -209,8 +266,10 @@ public class BookingsController(AppDbContext db) : ControllerBase
         return Ok(new
         {
             b.Id,
+            BookingCode = BookingCodes.From(b.Id),
             b.Status,
             b.BookingType,
+            b.Quantity,
             b.StartDateTime,
             b.EndDateTime,
             b.Address,
@@ -223,38 +282,40 @@ public class BookingsController(AppDbContext db) : ControllerBase
             b.ProviderId,
             ProviderName = providerName,
             b.ProviderServiceId,
-            ServiceTitle = serviceTitle,
+            ServiceTitle = service?.Title,
+            CategoryName = categoryName,
             History = history
         });
     }
 
     // ---------------------------------------------------------------
     // Status changes
+    // Accept -> Confirmed (as in the app), then Mark as Completed.
     // ---------------------------------------------------------------
     [HttpPost("{id:int}/accept")]
     [Authorize(Roles = "Provider")]
     public Task<IActionResult> Accept(int id) =>
-        Move(id, Actor.Provider, new[] { BookingStatuses.Pending }, BookingStatuses.Accepted, null);
+        Move(id, Actor.Provider, new[] { BookingStatuses.Pending }, BookingStatuses.Confirmed, null);
 
     [HttpPost("{id:int}/reject")]
     [Authorize(Roles = "Provider")]
     public Task<IActionResult> Reject(int id, ReasonDto dto) =>
         Move(id, Actor.Provider, new[] { BookingStatuses.Pending }, BookingStatuses.Cancelled, dto.Reason.Trim());
 
-    [HttpPost("{id:int}/confirm")]
-    [Authorize(Roles = "Customer")]
-    public Task<IActionResult> Confirm(int id) =>
-        Move(id, Actor.Customer, new[] { BookingStatuses.Accepted }, BookingStatuses.Confirmed, null);
-
+    // Optional step: the provider marks that the service has started
     [HttpPost("{id:int}/start")]
     [Authorize(Roles = "Provider")]
     public Task<IActionResult> Start(int id) =>
-        Move(id, Actor.Provider, new[] { BookingStatuses.Confirmed }, BookingStatuses.InProgress, null);
+        Move(id, Actor.Provider,
+            new[] { BookingStatuses.Accepted, BookingStatuses.Confirmed },
+            BookingStatuses.InProgress, null);
 
     [HttpPost("{id:int}/complete")]
     [Authorize(Roles = "Provider")]
     public Task<IActionResult> Complete(int id) =>
-        Move(id, Actor.Provider, new[] { BookingStatuses.InProgress }, BookingStatuses.Completed, null);
+        Move(id, Actor.Provider,
+            new[] { BookingStatuses.Accepted, BookingStatuses.Confirmed, BookingStatuses.InProgress },
+            BookingStatuses.Completed, null);
 
     [HttpPost("{id:int}/cancel")]
     [Authorize(Roles = "Customer,Provider")]
@@ -282,8 +343,8 @@ public class BookingsController(AppDbContext db) : ControllerBase
         if (!allowedFrom.Contains(booking.Status))
             return Conflict(new { message = $"A booking in status '{booking.Status}' cannot move to '{to}'." });
 
-        // Accepting must not create an overlap with another active booking
-        if (to == BookingStatuses.Accepted)
+        // Taking the provider's time must not create an overlap with another active booking
+        if (BookingStatuses.Blocking.Contains(to) && !BookingStatuses.Blocking.Contains(booking.Status))
         {
             var clash = await db.Bookings.AnyAsync(b =>
                 b.Id != id
@@ -326,24 +387,25 @@ public class BookingsController(AppDbContext db) : ControllerBase
             return Conflict(new { message = "The provider already has an overlapping booking in this period." });
         }
 
-        return Ok(new { booking.Id, booking.Status });
+        return Ok(new { booking.Id, BookingCode = BookingCodes.From(booking.Id), booking.Status });
     }
 
     private static (int Recipient, string Title, string Message) BuildNotification(
-        Booking b, string to, bool actorIsCustomer, string? reason) =>
-        to switch
+        Booking b, string to, bool actorIsCustomer, string? reason)
+    {
+        var code = BookingCodes.From(b.Id);
+        return to switch
         {
-            BookingStatuses.Accepted => (b.CustomerId, "Booking accepted",
-                $"Your booking #{b.Id} was accepted by the provider. Please confirm it."),
-            BookingStatuses.Confirmed => (b.ProviderId, "Booking confirmed",
-                $"The customer confirmed booking #{b.Id}."),
+            BookingStatuses.Confirmed => (b.CustomerId, "Booking confirmed",
+                $"Your booking {code} was accepted and confirmed by the provider."),
             BookingStatuses.InProgress => (b.CustomerId, "Service started",
-                $"The service for booking #{b.Id} has started."),
+                $"The service for booking {code} has started."),
             BookingStatuses.Completed => (b.CustomerId, "Service completed",
-                $"Booking #{b.Id} is completed. You can now rate the provider."),
+                $"Booking {code} is completed."),
             BookingStatuses.Cancelled when actorIsCustomer => (b.ProviderId, "Booking cancelled",
-                $"The customer cancelled booking #{b.Id}: {reason}"),
+                $"The customer cancelled booking {code}: {reason}"),
             _ => (b.CustomerId, "Booking cancelled",
-                $"The provider cancelled booking #{b.Id}: {reason}")
+                $"The provider cancelled booking {code}: {reason}")
         };
+    }
 }
