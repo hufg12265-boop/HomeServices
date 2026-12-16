@@ -1,0 +1,161 @@
+erDiagram
+    Users ||--o| CustomerProfiles : "has"
+    Users ||--o| ProviderProfiles : "has"
+    Users ||--o{ UserDocuments : "uploads"
+    Users ||--o{ Bookings : "places"
+    Users ||--o{ Notifications : "receives"
+    Users ||--o{ Complaints : "opens"
+    Users ||--o{ Favorites : "saves"
+    ProviderProfiles ||--o{ Favorites : "is saved in"
+    ProviderProfiles ||--o{ ProviderDocuments : "uploads"
+    ProviderProfiles ||--o{ ProviderServices : "offers"
+    ProviderProfiles ||--o{ ProviderAvailability : "sets"
+    ProviderProfiles ||--o{ Bookings : "receives"
+    ProviderProfiles ||--o{ Reviews : "gets"
+    ServiceCategories ||--o{ ProviderServices : "groups"
+    ProviderServices ||--o{ ServicePrices : "priced by"
+    ProviderServices ||--o{ Bookings : "booked as"
+    Bookings ||--o{ BookingStatusHistory : "tracks"
+    Bookings ||--o{ Payments : "paid by"
+    Bookings ||--o| Reviews : "rated by"
+    Bookings |o--o{ Complaints : "about"
+
+    Users {
+        int Id PK
+        string FullName
+        string Email UK
+        string PasswordHash
+        string PhoneNumber
+        date DateOfBirth
+        string Address
+        string Role
+        string Language
+        bit NotificationsEnabled
+        bit IsActive
+        datetime CreatedAt
+    }
+    CustomerProfiles {
+        int UserId PK, FK
+        string DefaultAddress
+        string City
+    }
+    ProviderProfiles {
+        int UserId PK, FK
+        string Headline
+        string Bio
+        int ExperienceYears
+        string VerificationStatus
+        string RejectionReason
+        bit IsAvailable
+        decimal AverageRating
+        int RatingsCount
+    }
+    UserDocuments {
+        int Id PK
+        int UserId FK
+        string DocumentType UK
+        string FileName
+        string StoredPath
+        string ContentType
+        int SizeBytes
+        datetime UploadedAt
+    }
+    ProviderDocuments {
+        int Id PK
+        int ProviderId FK
+        string DocumentType
+        string FileUrl
+        datetime UploadedAt
+    }
+    ServiceCategories {
+        int Id PK
+        string Name UK
+        string Description
+        bit IsActive
+    }
+    ProviderServices {
+        int Id PK
+        int ProviderId FK
+        int CategoryId FK
+        string Title
+        string Description
+        bit IsActive
+    }
+    ServicePrices {
+        int Id PK
+        int ProviderServiceId FK
+        string BookingType
+        decimal Price
+    }
+    ProviderAvailability {
+        int Id PK
+        int ProviderId FK
+        int DayOfWeek
+        time StartTime
+        time EndTime
+    }
+    Favorites {
+        int CustomerId PK, FK
+        int ProviderId PK, FK
+        datetime CreatedAt
+    }
+    Bookings {
+        int Id PK
+        int CustomerId FK
+        int ProviderId FK
+        int ProviderServiceId FK
+        string BookingType
+        int Quantity
+        datetime StartDateTime
+        datetime EndDateTime
+        string Address
+        decimal TotalPrice
+        string Status
+        string CancellationReason
+        datetime CreatedAt
+    }
+    BookingStatusHistory {
+        int Id PK
+        int BookingId FK
+        string Status
+        int ChangedByUserId FK
+        string Note
+        datetime ChangedAt
+    }
+    Payments {
+        int Id PK
+        int BookingId FK
+        decimal Amount
+        string Method
+        string Status
+        string TransactionRef
+        datetime PaidAt
+    }
+    Reviews {
+        int Id PK
+        int BookingId FK, UK
+        int CustomerId FK
+        int ProviderId FK
+        int Rating
+        string Comment
+        bit IsHidden
+    }
+    Complaints {
+        int Id PK
+        int UserId FK
+        int BookingId FK
+        string Subject
+        string Description
+        string Status
+        string AdminResponse
+        int ResolvedByAdminId FK
+    }
+    Notifications {
+        int Id PK
+        int UserId FK
+        string Title
+        string Message
+        string Type
+        bit IsRead
+        datetime CreatedAt
+    }
